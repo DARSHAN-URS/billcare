@@ -1093,6 +1093,10 @@ def create_service(
         buffer_minutes=int(data.get("bufferMinutes") or 5),
         price=float(data.get("price") or 0.0),
         description=data.get("description", ""),
+        material_used=data.get("materialUsed") or data.get("averageMaterialUsed") or "",
+        material_item_id=data.get("materialItemId") or None,
+        material_quantity=float(data.get("materialQuantity") or 0.0),
+        material_unit=data.get("materialUnit") or "ml",
         is_online_bookable=bool(data.get("isOnlineBookable", True)),
         is_active=bool(data.get("isActive", True)),
         popular=bool(data.get("popular", False)),
@@ -1125,6 +1129,10 @@ def update_service(
         elif k == "bufferMinutes": service.buffer_minutes = int(v)
         elif k == "price": service.price = float(v)
         elif k == "description": service.description = v
+        elif k in ("materialUsed", "averageMaterialUsed"): service.material_used = str(v)
+        elif k == "materialItemId": service.material_item_id = str(v) if v else None
+        elif k == "materialQuantity": service.material_quantity = float(v or 0.0)
+        elif k == "materialUnit": service.material_unit = str(v or "ml")
         elif k == "isOnlineBookable": service.is_online_bookable = bool(v)
         elif k == "isActive": service.is_active = bool(v)
         elif k == "popular": service.popular = bool(v)
