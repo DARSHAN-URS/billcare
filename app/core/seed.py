@@ -17,7 +17,12 @@ from .models import (
 
 from .security import hash_password
 
-DEFAULT_SALON_ID = "sln_billcare_flagship"
+DEFAULT_SALON_ID = "sln_Ruvexi_flagship"
+
+def _seed_password_hash() -> str:
+    import os, secrets
+    pw = os.getenv("SEED_DEFAULT_PASSWORD", "").strip()
+    return hash_password(pw or secrets.token_urlsafe(24))
 
 def seed_database(db: Session):
     # Idempotent database seeding for development and demo environments
@@ -133,7 +138,7 @@ def seed_database(db: Session):
                     recipient_phone VARCHAR(32) NOT NULL,
                     customer_name VARCHAR(128) DEFAULT 'Valued Client',
                     message_type VARCHAR(64) NOT NULL,
-                    template_name VARCHAR(64) DEFAULT 'billcare_service_receipt',
+                    template_name VARCHAR(64) DEFAULT 'Ruvexi_service_receipt',
                     meta_message_id VARCHAR(128),
                     status VARCHAR(32) DEFAULT 'sent',
                     idempotency_key VARCHAR(128),
@@ -216,133 +221,69 @@ def seed_database(db: Session):
     except Exception:
         pass
 
-    # Check if default salon exists. If it was removed by the user, do not recreate or seed dummy accounts.
-    existing_salon = db.query(SalonModel).filter(SalonModel.id == DEFAULT_SALON_ID).first()
-    if not existing_salon:
-        # Clean production mode: no dummy salon, real salons are registered dynamically
-        return
+    # Clean architecture: pure schema checks only. No mock accounts, no hardcoded demo data.
+    return
 
-    try:
-        # Ensure flagship owner account has normalized role and valid bcrypt hash
-        owner_user = db.query(UserModel).filter(UserModel.email == "owner@billcare.io").first()
-        if owner_user:
-            owner_user.role = "SALON_MANAGER"
-            owner_user.phone = "+919845011223"
-            if not owner_user.password_hash or not owner_user.password_hash.startswith("$2b$"):
-                owner_user.password_hash = hash_password("billcare2026")
-            db.commit()
 
-        # Ensure manager account exists for role testing
-        manager_user = db.query(UserModel).filter(UserModel.email == "manager@billcare.io").first()
-        if not manager_user:
-            manager_user = UserModel(
-                id="usr_billcare_manager",
-                salon_id=DEFAULT_SALON_ID,
-                name="Kavita Rao",
-                email="manager@billcare.io",
-                phone="+919845033445",
-                role="SALON_MANAGER",
-                avatar="K",
-                password_hash=hash_password("billcare2026"),
-            )
-            db.add(manager_user)
-            db.commit()
-        else:
-            manager_user.role = "SALON_MANAGER"
-            manager_user.phone = "+919845033445"
-            if not manager_user.password_hash or not manager_user.password_hash.startswith("$2b$"):
-                manager_user.password_hash = hash_password("billcare2026")
-            db.commit()
-
-        # Ensure receptionist account exists for role testing
-        reception_user = db.query(UserModel).filter(UserModel.email == "reception@billcare.io").first()
-        if not reception_user:
-            reception_user = UserModel(
-                id="usr_billcare_receptionist",
-                salon_id=DEFAULT_SALON_ID,
-                name="Ananya Sen",
-                email="reception@billcare.io",
-                phone="+919845055667",
-                role="SALON_RECEPTIONIST",
-                avatar="A",
-                password_hash=hash_password("billcare2026"),
-            )
-            db.add(reception_user)
-            db.commit()
-        else:
-            reception_user.role = "SALON_RECEPTIONIST"
-            reception_user.phone = "+919845055667"
-            if not reception_user.password_hash or not reception_user.password_hash.startswith("$2b$"):
-                reception_user.password_hash = hash_password("billcare2026")
-            db.commit()
-    except Exception as e:
-        db.rollback()
-        print(f"[Seed Notice] Test user creation bypassed or constraint enforced: {e}")
-
-    now = datetime.utcnow()
-    trial_end = now + timedelta(days=7)
-
-    if existing_salon:
-        if not existing_salon.trial_started_at:
-            existing_salon.trial_started_at = now
-        if not existing_salon.trial_ends_at:
-            existing_salon.trial_ends_at = trial_end
-        if not existing_salon.subscription_status:
-            existing_salon.subscription_status = "trial"
-        if not existing_salon.subscription_plan:
-            existing_salon.subscription_plan = "trial"
-        if existing_salon.cash_enabled is None:
-            existing_salon.cash_enabled = True
-        if existing_salon.upi_enabled is None:
-            existing_salon.upi_enabled = True
-        if not existing_salon.upi_id:
-            existing_salon.upi_id = "flagship@icici"
-        if not existing_salon.upi_payee_name:
-            existing_salon.upi_payee_name = "BillCare Flagship Atelier"
-        db.commit()
-        return
-
-    print("Seeding initial BillCare flagship salon and operational data...")
-
-    # 1. Salon
-    salon = SalonModel(
-        id=DEFAULT_SALON_ID,
-        name="BillCare Premier Atelier & Spa",
-        slug="billcare-atelier",
-        branch="Flagship Studio",
-        city="Mumbai & Bengaluru",
-        currency="₹",
-        chairs=8,
-        category="Luxury Hair Studio & Aesthetic Spa",
-        logo_url="/logo.png",
-        logo="/logo.png",
-        gstin="27AABCB1234F1Z8",
-        auto_gst=True,
-        phone="+919845011223",
-        email="hello@billcare.io",
-        address="Suite 401, Crescent Galleria, Indiranagar",
-        timing="10:00 AM - 09:00 PM (All Days)",
-        rating=4.9,
-        review_count=418,
-        trial_started_at=now,
-        trial_ends_at=trial_end,
-        subscription_status="trial",
-        subscription_plan="trial",
+def wipe_all_data(db: Session) -> dict:
+    """
+    Permanently erases ALL accounts, salons, branches, appointments, services,
+    customers, staff, invoices, payments, and operational data.
+    Zero hardcoded values, zero stale accounts.
+    """
+    from .models import (
+        SalonModel,
+        UserModel,
+        InvitationModel,
+        OTPModel,
+        BranchModel,
+        CustomerModel,
+        ServiceModel,
+        StaffModel,
+        InventoryModel,
+        AppointmentModel,
+        InvoiceModel,
+        FollowUpModel,
+        FeedbackModel,
+        WhatsAppMessageModel,
+        CashRegisterShiftModel,
+        ExpenseModel,
+        InventoryLedgerModel,
+        PaymentModel,
     )
-    db.add(salon)
-
-    # 2. User (Default Salon Manager)
-    owner = UserModel(
-        id="usr_billcare_owner",
-        salon_id=DEFAULT_SALON_ID,
-        name="Sunil Kumar",
-        email="owner@billcare.io",
-        phone="+919845011223",
-        role="SALON_MANAGER",
-        avatar="S",
-        password_hash=hash_password("billcare2026"),
-    )
-    db.add(owner)
-
+    counts = {}
+    models_in_order = [
+        ("appointments", AppointmentModel),
+        ("invoices", InvoiceModel),
+        ("payments", PaymentModel),
+        ("feedbacks", FeedbackModel),
+        ("follow_ups", FollowUpModel),
+        ("customers", CustomerModel),
+        ("staff", StaffModel),
+        ("inventory_ledger", InventoryLedgerModel),
+        ("inventory", InventoryModel),
+        ("expenses", ExpenseModel),
+        ("cash_register_shifts", CashRegisterShiftModel),
+        ("whatsapp_messages", WhatsAppMessageModel),
+        ("invitations", InvitationModel),
+        ("otps", OTPModel),
+        ("branches", BranchModel),
+        ("services", ServiceModel),
+        ("users", UserModel),
+        ("salons", SalonModel),
+    ]
+    for name, model_cls in models_in_order:
+        try:
+            cnt = db.query(model_cls).delete(synchronize_session=False)
+            counts[name] = cnt
+        except Exception as e:
+            counts[name] = f"error: {e}"
     db.commit()
-    print("Database seeding completed with normalized roles and 7-day trial active.")
+    print(f"[Clean Slate Wipe] Database completely wiped: {counts}")
+    return counts
+
+
+def purge_decommissioned_accounts(db: Session) -> list:
+    """Delegates to wipe_all_data to maintain a completely clean database."""
+    res = wipe_all_data(db)
+    return [res]

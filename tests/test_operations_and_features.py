@@ -48,7 +48,7 @@ def test_invoice_refund_and_inventory_restock(client, seed_test_data):
     inv = inv_res.json()
     inv_id = inv["id"]
     grand_total = inv["grandTotal"]
-    assert grand_total == 5900.0  # 5000 + 18% GST (900)
+    assert grand_total == 5000.0  # S1-04 server-authoritative 0% GST model (2 x 2500)
 
     # Verify inventory was deducted from 15 to 13
     inv_items = client.get("/api/v1/inventory", headers=headers_mgr).json()
@@ -88,7 +88,10 @@ def test_invoice_refund_and_inventory_restock(client, seed_test_data):
     assert refund_entry["changeQty"] == 2
 
 
-def test_loyalty_points_redemption_at_checkout(client, seed_test_data):
+def test_loyalty_points_redemption_at_checkout(client, db_session, seed_test_data):
+    from app.core.models import ServiceModel
+    db_session.add(ServiceModel(id="srv_facial", salon_id=seed_test_data["salon_a"].id, name="Hydra Facial", price=1000.0))
+    db_session.commit()
     headers_mgr = {"Authorization": f"Bearer {seed_test_data['token_mgr_a']}"}
 
     # Create customer with 100 points

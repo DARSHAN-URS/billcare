@@ -1,7 +1,7 @@
 import json
 import uuid
 from typing import Optional, List, Dict, Any
-from datetime import datetime
+from datetime import datetime, timedelta
 from sqlalchemy import (
     Column,
     String,
@@ -11,6 +11,8 @@ from sqlalchemy import (
     Text,
     DateTime,
     ForeignKey,
+    UniqueConstraint,
+    Index,
 )
 from .database import Base
 
@@ -20,24 +22,29 @@ class SalonModel(Base):
     id = Column(String(64), primary_key=True, default=lambda: f"sln_{uuid.uuid4().hex[:12]}")
     name = Column(String(255), nullable=False)
     slug = Column(String(128), unique=True, index=True)
-    branch = Column(String(128), default="Flagship Studio")
-    city = Column(String(128), default="Mumbai & Bengaluru")
-    currency = Column(String(10), default="₹")
+    branch = Column(String(128), default="Main Branch")
+    city = Column(String(128), default="")
+    currency = Column(String(10), default="â‚¹")
     chairs = Column(Integer, default=8)
     category = Column(String(128), default="Luxury Hair Studio & Aesthetic Spa")
-    logo_url = Column(String(512), default="/logo.png")
-    logo = Column(String(512), default="/logo.png")
-    gstin = Column(String(32), default="27AABCB1234F1Z8")
-    auto_gst = Column(Boolean, default=True)
-    phone = Column(String(32), default="+91 98450 11223")
-    email = Column(String(128), default="hello@billcare.io")
-    address = Column(String(255), default="Suite 401, Crescent Galleria, Indiranagar")
+    logo_url = Column(Text, default="/logo.png")
+    logo = Column(Text, default="/logo.png")
+    tagline = Column(String(255), default="")
+    banner_preset = Column(String(64), default="blurple-nitro")
+    banner_url = Column(Text, nullable=True)
+    banner_gradient = Column(String(255), nullable=True)
+    accent_color = Column(String(32), default="#FACC15")
+    gstin = Column(String(32), default="", nullable=True)
+    auto_gst = Column(Boolean, default=False)
+    phone = Column(String(32), default="")
+    email = Column(String(128), default="")
+    address = Column(String(255), default="")
     timing = Column(String(128), default="10:00 AM - 09:00 PM (All Days)")
     rating = Column(Float, default=4.9)
     review_count = Column(Integer, default=418)
     # Subscription & 7-Day Free Trial
     trial_started_at = Column(DateTime, default=datetime.utcnow)
-    trial_ends_at = Column(DateTime, nullable=True)
+    trial_ends_at = Column(DateTime, nullable=True, default=lambda: datetime.utcnow() + timedelta(days=7))
     subscription_status = Column(String(32), default="trial") # 'trial', 'active', 'expired', 'suspended'
     subscription_plan = Column(String(64), default="free_trial")
 
@@ -65,29 +72,53 @@ class SalonModel(Base):
     whatsapp_error_message = Column(Text, nullable=True)
     whatsapp_templates_status = Column(String(64), default="APPROVED (3 Active)")
 
-    def is_trial_active(self) -> bool:
-        if self.subscription_status == "active":
+    def effective_trial_ends_at(self) -> Optional[datetime]:
+        """Returns trial_ends_at if set; for legacy null trial_ends_at with trial_started_at, derives trial_started_at + 7 days."""
+        if self.trial_ends_at is not None:
+            return self.trial_ends_at
+        if (self.subscription_status or "").strip().lower() == "trial" and self.trial_started_at is not None:
+            return self.trial_started_at + timedelta(days=7)
+        return None
+
+    def is_trial_active(self, now: Optional[datetime] = None) -> bool:
+        status_val = (self.subscription_status or "").strip().lower()
+        if status_val == "active":
             return True
-        if self.subscription_status == "trial" and self.trial_ends_at:
-            return datetime.utcnow() <= self.trial_ends_at
+        if status_val == "trial":
+            effective_end = self.effective_trial_ends_at()
+            if effective_end is None:
+                return False
+            current = now or datetime.utcnow()
+            return current < effective_end
         return False
 
-    def trial_days_left(self) -> int:
-        if not self.trial_ends_at:
-            return 7
-        delta = self.trial_ends_at - datetime.utcnow()
+    def trial_days_left(self, now: Optional[datetime] = None) -> int:
+        status_val = (self.subscription_status or "").strip().lower()
+        if status_val != "trial":
+            return 0
+        effective_end = self.effective_trial_ends_at()
+        if effective_end is None:
+            return 0
+        current = now or datetime.utcnow()
+        if current >= effective_end:
+            return 0
+        delta = effective_end - current
         return max(0, delta.days)
 
     def to_dict(self):
+        from .security import decrypt_secret
         is_active = self.is_trial_active()
         days_left = self.trial_days_left()
 
         def mask_token(t: Optional[str]) -> Optional[str]:
             if not t:
                 return None
-            if len(t) <= 10:
+            raw = decrypt_secret(t) or ""
+            if not raw:
+                return None
+            if len(raw) <= 10:
                 return "••••••••"
-            return f"{t[:4]}••••••••{t[-4:]}"
+            return f"{raw[:4]}••••••••{raw[-4:]}"
 
         return {
             "id": self.id,
@@ -100,6 +131,11 @@ class SalonModel(Base):
             "category": self.category,
             "logoUrl": self.logo_url,
             "logo": self.logo or self.logo_url,
+            "tagline": self.tagline or "",
+            "bannerPreset": self.banner_preset or "blurple-nitro",
+            "bannerUrl": self.banner_url or "",
+            "bannerGradient": self.banner_gradient or "",
+            "accentColor": self.accent_color or "#FACC15",
             "gstin": self.gstin,
             "autoGst": self.auto_gst,
             "phone": self.phone,
@@ -142,7 +178,7 @@ class SalonModel(Base):
                 "isWebhookVerified": bool(self.whatsapp_webhook_verified),
                 "lastTestedAt": self.whatsapp_last_tested_at.isoformat() if self.whatsapp_last_tested_at else None,
                 "errorMessage": self.whatsapp_error_message,
-                "templatesStatus": self.whatsapp_templates_status or "APPROVED (3 Active)",
+                "templatesStatus": self.whatsapp_templates_status or ("Pending Template Sync" if self.whatsapp_status == "connected" else "unverified"),
                 "maskedToken": mask_token(self.whatsapp_access_token),
             }
         }
@@ -158,6 +194,9 @@ class UserModel(Base):
     phone = Column(String(32), default="")
     password_hash = Column(String(256), default="")
     role = Column(String(32), default="SALON_MANAGER")
+    is_active = Column(Boolean, default=True, nullable=False)
+    token_version = Column(Integer, default=1, nullable=False)
+    sessions_revoked_at = Column(DateTime, nullable=True)
     avatar = Column(String(512), default="")
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -169,15 +208,21 @@ class UserModel(Base):
         elif normalized_role in ("receptionist", "SALON_RECEPTIONIST"):
             normalized_role = "SALON_RECEPTIONIST"
 
+        raw_name = (self.name or "").strip()
+        display_name = raw_name
+        if raw_name and (raw_name.islower() or raw_name.isupper()):
+            display_name = " ".join([w.capitalize() for w in raw_name.split()])
+
         return {
             "id": self.id,
             "salonId": self.salon_id,
             "branchId": self.branch_id,
-            "name": self.name,
+            "name": display_name or self.name,
             "email": self.email,
             "phone": self.phone,
             "role": normalized_role,
-            "avatar": self.avatar,
+            "isActive": bool(getattr(self, "is_active", True)),
+            "avatar": self.avatar or (display_name[0].upper() if display_name else "R"),
             "createdAt": self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -192,6 +237,7 @@ class InvitationModel(Base):
     token = Column(String(128), unique=True, index=True, nullable=False)
     expires_at = Column(DateTime, nullable=False)
     is_accepted = Column(Boolean, default=False)
+    is_revoked = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     def to_dict(self):
@@ -201,9 +247,9 @@ class InvitationModel(Base):
             "branchId": self.branch_id,
             "email": self.email,
             "role": self.role,
-            "token": self.token,
             "expiresAt": self.expires_at.isoformat() if self.expires_at else None,
             "isAccepted": self.is_accepted,
+            "isRevoked": bool(getattr(self, "is_revoked", False)),
             "createdAt": self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -211,7 +257,8 @@ class OTPModel(Base):
     __tablename__ = "otps"
 
     id = Column(String(64), primary_key=True, default=lambda: f"otp_{uuid.uuid4().hex[:12]}")
-    phone = Column(String(32), nullable=False, index=True)
+    phone = Column(String(128), nullable=True, index=True)
+    email = Column(String(128), nullable=True, index=True)
     otp_hash = Column(String(256), nullable=False)
     expires_at = Column(DateTime, nullable=False)
     attempts = Column(Integer, default=0)
@@ -232,6 +279,10 @@ class BranchModel(Base):
     chairs = Column(Integer, default=6)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Per-branch UPI (overrides salon-level when set)
+    upi_id = Column(String(128), nullable=True)
+    upi_payee_name = Column(String(128), nullable=True)
+    upi_enabled = Column(Boolean, default=False)
 
     def to_dict(self):
         return {
@@ -246,6 +297,9 @@ class BranchModel(Base):
             "chairs": self.chairs,
             "isActive": self.is_active,
             "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "upiId": self.upi_id or "",
+            "upiPayeeName": self.upi_payee_name or "",
+            "upiEnabled": bool(self.upi_enabled and self.upi_id),
         }
 
 class CustomerModel(Base):
@@ -267,14 +321,18 @@ class CustomerModel(Base):
     tags_json = Column(Text, default="[]")
     notes = Column(Text, default="")
     last_service = Column(String(128), default="")
-    preferred_staff = Column(String(128), default="Priya Sharma")
+    preferred_staff = Column(String(128), default="")
     vip_tier = Column(String(64), default="Silver Member")
+    branch_id = Column(String(64), default="")
     formula_notes = Column(Text, default="")
     patch_test_status = Column(String(64), default="Verified Safe")
     patch_test_date = Column(String(64), default="")
     allergies = Column(String(255), default="None Reported")
     wallet_balance = Column(Float, default=0.0) # Prepaid customer wallet credit balance
     rebooking_cadence_days = Column(Integer, default=28)
+    whatsapp_opt_in = Column(Boolean, default=True)
+    whatsapp_marketing_opt_in = Column(Boolean, default=True)
+    whatsapp_last_inbound_at = Column(DateTime, nullable=True)
     created_at = Column(String(64), default=lambda: datetime.utcnow().isoformat())
 
     def to_dict(self):
@@ -303,11 +361,15 @@ class CustomerModel(Base):
             "lastService": self.last_service,
             "preferredStaff": self.preferred_staff,
             "vipTier": self.vip_tier,
+            "branchId": self.branch_id or "",
             "formulaNotes": self.formula_notes,
             "patchTestStatus": self.patch_test_status,
             "patchTestDate": self.patch_test_date,
             "allergies": self.allergies,
             "rebookingCadenceDays": self.rebooking_cadence_days,
+            "whatsappOptIn": True if self.whatsapp_opt_in is None else bool(self.whatsapp_opt_in),
+            "whatsappMarketingOptIn": True if self.whatsapp_marketing_opt_in is None else bool(self.whatsapp_marketing_opt_in),
+            "whatsappLastInboundAt": self.whatsapp_last_inbound_at.isoformat() if self.whatsapp_last_inbound_at else None,
             "createdAt": self.created_at,
         }
 
@@ -329,8 +391,23 @@ class ServiceModel(Base):
     is_online_bookable = Column(Boolean, default=True)
     is_active = Column(Boolean, default=True)
     popular = Column(Boolean, default=False)
+    image_url = Column(Text, default="")
+    branch_prices_json = Column(Text, default="{}")
 
-    def to_dict(self):
+    def get_branch_prices(self) -> dict:
+        import json
+        raw = self.branch_prices_json or "{}"
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return {str(k): float(v) for k, v in parsed.items() if v is not None}
+        except Exception:
+            pass
+        return {}
+
+    def to_dict(self, branch_id: str | None = None):
+        branch_prices = self.get_branch_prices()
+        effective_price = branch_prices.get(branch_id, self.price) if branch_id else self.price
         return {
             "id": self.id,
             "salonId": self.salon_id,
@@ -338,7 +415,9 @@ class ServiceModel(Base):
             "name": self.name,
             "durationMinutes": self.duration_minutes,
             "bufferMinutes": self.buffer_minutes,
-            "price": self.price,
+            "price": effective_price,
+            "basePrice": self.price,
+            "branchPrices": branch_prices,
             "description": self.description,
             "materialUsed": self.material_used or "",
             "materialItemId": self.material_item_id or "",
@@ -348,6 +427,7 @@ class ServiceModel(Base):
             "isOnlineBookable": self.is_online_bookable,
             "isActive": self.is_active,
             "popular": self.popular,
+            "imageUrl": self.image_url or "",
         }
 
 class StaffModel(Base):
@@ -405,12 +485,15 @@ class StaffModel(Base):
 
 class InventoryModel(Base):
     __tablename__ = "inventory"
+    __table_args__ = (
+        UniqueConstraint("salon_id", "sku", name="uq_inventory_salon_sku"),
+    )
 
     id = Column(String(64), primary_key=True, default=lambda: f"inv_{uuid.uuid4().hex[:12]}")
     salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False)
     name = Column(String(128), nullable=False)
     category = Column(String(64), default="Hair Care")
-    sku = Column(String(64), unique=True, index=True)
+    sku = Column(String(64), index=True)
     current_stock = Column(Integer, default=10)
     min_threshold = Column(Integer, default=5)
     cost_price = Column(Float, default=0.0)
@@ -493,9 +576,13 @@ class AppointmentModel(Base):
 
 class InvoiceModel(Base):
     __tablename__ = "invoices"
+    __table_args__ = (
+        UniqueConstraint("salon_id", "idempotency_key", name="uq_invoices_salon_idempotency"),
+    )
 
     id = Column(String(64), primary_key=True, default=lambda: f"inv_{uuid.uuid4().hex[:12]}")
     salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False)
+    branch_id = Column(String(64), default="")
     invoice_number = Column(String(64), unique=True, index=True, nullable=False)
     customer_id = Column(String(64), default="cst_walkin")
     customer_name = Column(String(128), nullable=False)
@@ -506,7 +593,7 @@ class InvoiceModel(Base):
     subtotal = Column(Float, default=0.0)
     discount_percent = Column(Float, default=0.0)
     discount_amount = Column(Float, default=0.0)
-    tax_percent = Column(Float, default=5.0)
+    tax_percent = Column(Float, default=0.0)
     cgst = Column(Float, default=0.0)
     sgst = Column(Float, default=0.0)
     tax_amount = Column(Float, default=0.0)
@@ -525,7 +612,11 @@ class InvoiceModel(Base):
     refunded_at = Column(DateTime, nullable=True)
     points_redeemed = Column(Integer, default=0)
     points_discount = Column(Float, default=0.0)
+    points_earned = Column(Integer, nullable=True)
+    points_reversed = Column(Integer, default=0)
+    tip_amount = Column(Float, default=0.0)
     notes = Column(Text, default="")
+    idempotency_key = Column(String(128), nullable=True, index=True)
     date = Column(String(64), default="")
     created_at = Column(String(64), default=lambda: datetime.utcnow().isoformat())
 
@@ -544,6 +635,7 @@ class InvoiceModel(Base):
             "id": self.id,
             "invoiceNumber": self.invoice_number,
             "salonId": self.salon_id,
+            "branchId": self.branch_id or "",
             "customerId": self.customer_id,
             "customerName": self.customer_name,
             "customerPhone": self.customer_phone,
@@ -577,6 +669,9 @@ class InvoiceModel(Base):
             "refundedAt": self.refunded_at.isoformat() if self.refunded_at else None,
             "pointsRedeemed": self.points_redeemed or 0,
             "pointsDiscount": self.points_discount or 0.0,
+            "pointsEarned": self.points_earned if self.points_earned is not None else 0,
+            "pointsReversed": self.points_reversed or 0,
+            "tipAmount": self.tip_amount or 0.0,
             "notes": self.notes,
             "date": self.date,
             "createdAt": self.created_at,
@@ -622,6 +717,7 @@ class FeedbackModel(Base):
     id = Column(String(64), primary_key=True, default=lambda: f"fb_{uuid.uuid4().hex[:12]}")
     salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False)
     customer_name = Column(String(128), nullable=False)
+    customer_phone = Column(String(32), default="")
     staff_name = Column(String(128), default="")
     service_name = Column(String(128), default="")
     rating = Column(Integer, default=5)
@@ -640,6 +736,7 @@ class FeedbackModel(Base):
             "id": self.id,
             "salonId": self.salon_id,
             "customerName": self.customer_name,
+            "customerPhone": self.customer_phone or "",
             "staffName": self.staff_name,
             "serviceName": self.service_name,
             "rating": self.rating,
@@ -658,7 +755,7 @@ class WhatsAppMessageModel(Base):
     recipient_phone = Column(String(32), nullable=False)
     customer_name = Column(String(128), default="Valued Client")
     message_type = Column(String(64), nullable=False) # 'bill_receipt', 'appointment_confirmation', 'appointment_reminder', 'retention_campaign'
-    template_name = Column(String(64), default="billcare_service_receipt")
+    template_name = Column(String(64), default="Ruvexi_service_receipt")
     meta_message_id = Column(String(128), nullable=True, index=True)
     status = Column(String(32), default="sent") # 'sent', 'delivered', 'read', 'failed'
     idempotency_key = Column(String(128), nullable=True, index=True)
@@ -733,6 +830,7 @@ class ExpenseModel(Base):
 
     id = Column(String(64), primary_key=True, default=lambda: f"exp_{uuid.uuid4().hex[:12]}")
     salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(64), default="")
     title = Column(String(128), nullable=False)
     category = Column(String(64), default="Supplies") # 'Supplies', 'Laundry', 'Refreshments', 'Utilities', 'Maintenance', 'Marketing'
     amount = Column(Float, nullable=False)
@@ -746,6 +844,7 @@ class ExpenseModel(Base):
         return {
             "id": self.id,
             "salonId": self.salon_id,
+            "branchId": self.branch_id or "",
             "title": self.title,
             "category": self.category,
             "amount": self.amount,
@@ -786,6 +885,9 @@ class InventoryLedgerModel(Base):
 
 class PaymentModel(Base):
     __tablename__ = "payments"
+    __table_args__ = (
+        UniqueConstraint("salon_id", "provider_ref_id", name="uq_payments_salon_ref"),
+    )
 
     id = Column(String(64), primary_key=True, default=lambda: f"pay_{uuid.uuid4().hex[:12]}")
     salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -839,4 +941,748 @@ class PaymentModel(Base):
             "createdAt": self.created_at.isoformat() if self.created_at else None,
             "confirmedAt": self.confirmed_at.isoformat() if self.confirmed_at else None,
         }
+
+
+class WalletTransactionModel(Base):
+    __tablename__ = "wallet_transactions"
+    __table_args__ = (
+        UniqueConstraint("salon_id", "idempotency_key", name="uq_wallet_txn_salon_idempotency"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"wtxn_{uuid.uuid4().hex[:12]}")
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = Column(String(64), ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    invoice_id = Column(String(64), nullable=True, index=True)
+    txn_type = Column(String(32), nullable=False)  # 'topup', 'debit', 'refund_credit'
+    amount = Column(Float, nullable=False)
+    balance_before = Column(Float, nullable=False, default=0.0)
+    balance_after = Column(Float, nullable=False, default=0.0)
+    idempotency_key = Column(String(128), nullable=True, index=True)
+    performed_by_user_id = Column(String(64), nullable=True)
+    performed_by_name = Column(String(128), default="System")
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "salonId": self.salon_id,
+            "customerId": self.customer_id,
+            "invoiceId": self.invoice_id,
+            "txnType": self.txn_type,
+            "amount": self.amount,
+            "balanceBefore": self.balance_before,
+            "balanceAfter": self.balance_after,
+            "idempotencyKey": self.idempotency_key,
+            "performedByUserId": self.performed_by_user_id,
+            "performedByName": self.performed_by_name,
+            "notes": self.notes,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class RefundModel(Base):
+    __tablename__ = "refunds"
+    __table_args__ = (
+        UniqueConstraint("salon_id", "idempotency_key", name="uq_refunds_salon_idempotency"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"ref_{uuid.uuid4().hex[:12]}")
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    invoice_id = Column(String(64), ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount = Column(Float, nullable=False)
+    reason = Column(Text, default="")
+    restock_inventory = Column(Boolean, default=True)
+    restocked_items_json = Column(Text, default="[]")
+    tender_breakdown_json = Column(Text, default="{}")
+    idempotency_key = Column(String(128), nullable=True, index=True)
+    performed_by_user_id = Column(String(64), nullable=True)
+    performed_by_name = Column(String(128), default="Salon Manager")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self):
+        restocked = []
+        tenders = {}
+        try:
+            restocked = json.loads(self.restocked_items_json) if self.restocked_items_json else []
+        except Exception:
+            restocked = []
+        try:
+            tenders = json.loads(self.tender_breakdown_json) if self.tender_breakdown_json else {}
+        except Exception:
+            tenders = {}
+        return {
+            "id": self.id,
+            "salonId": self.salon_id,
+            "invoiceId": self.invoice_id,
+            "amount": self.amount,
+            "reason": self.reason,
+            "restockInventory": self.restock_inventory,
+            "restockedItems": restocked,
+            "tenderBreakdown": tenders,
+            "idempotencyKey": self.idempotency_key,
+            "performedByUserId": self.performed_by_user_id,
+            "performedByName": self.performed_by_name,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+# ============================================================================
+# Dual WhatsApp Business API Models (RUVEXI Official + Per-Salon Tenant)
+# ============================================================================
+
+class WhatsAppConnectionModel(Base):
+    """Per-tenant Meta WhatsApp Business Cloud API connection (never stores RUVEXI official creds)."""
+    __tablename__ = "whatsapp_connections"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"waconn_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    waba_id = Column(String(128), nullable=True, index=True)
+    phone_number_id = Column(String(128), nullable=True, index=True)
+    display_phone_number = Column(String(32), nullable=True)
+    verified_name = Column(String(128), nullable=True)
+    quality_rating = Column(String(32), default="GREEN")
+    encrypted_access_token = Column(Text, nullable=True)
+    connection_status = Column(String(32), default="not_connected")  # not_connected, connected, expired, error, disconnected
+    connected_at = Column(DateTime, nullable=True)
+    token_expiry = Column(DateTime, nullable=True)
+    token_validation_status = Column(String(32), default="unverified")  # valid, expired, invalid, unverified
+    webhook_subscription_status = Column(String(32), default="not_subscribed")  # subscribed, not_subscribed, failed
+    last_verified_at = Column(DateTime, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        from .security import decrypt_secret
+        raw = decrypt_secret(self.encrypted_access_token) if self.encrypted_access_token else ""
+        masked = None
+        if raw:
+            masked = "••••••••" if len(raw) <= 10 else f"{raw[:4]}••••••••{raw[-4:]}"
+        return {
+            "id": self.id,
+            "tenantId": self.tenant_id,
+            "wabaId": self.waba_id,
+            "phoneNumberId": self.phone_number_id,
+            "displayPhoneNumber": self.display_phone_number,
+            "verifiedName": self.verified_name,
+            "qualityRating": self.quality_rating or "GREEN",
+            "maskedToken": masked,
+            "connectionStatus": self.connection_status or "not_connected",
+            "connectedAt": self.connected_at.isoformat() if self.connected_at else None,
+            "tokenExpiry": self.token_expiry.isoformat() if self.token_expiry else None,
+            "tokenValidationStatus": self.token_validation_status or "unverified",
+            "webhookSubscriptionStatus": self.webhook_subscription_status or "not_subscribed",
+            "lastVerifiedAt": self.last_verified_at.isoformat() if self.last_verified_at else None,
+            "errorMessage": self.error_message,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class WhatsAppMessageLogModel(Base):
+    """Unified delivery & retry queue log strictly partitioned by channel_type ('RUVEXI' vs 'SALON')."""
+    __tablename__ = "whatsapp_message_logs"
+    __table_args__ = (
+        Index("ix_wml_tenant_channel", "tenant_id", "channel_type"),
+        Index("ix_wml_retry_queue", "delivery_status", "next_retry_at"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"wlog_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
+    channel_type = Column(String(16), nullable=False, index=True)  # 'RUVEXI' or 'SALON'
+    recipient_number = Column(String(32), nullable=False, index=True)
+    customer_name = Column(String(128), nullable=True)
+    message_type = Column(String(64), nullable=False, index=True)  # e.g. OWNER_REPORT, BOOKING_CONFIRMATION, etc.
+    template_name = Column(String(128), nullable=True)
+    meta_message_id = Column(String(128), nullable=True, index=True)
+    delivery_status = Column(String(32), default="queued", index=True)  # queued, sent, delivered, read, failed, dead_letter
+    failure_reason = Column(Text, nullable=True)
+    idempotency_key = Column(String(160), nullable=True, unique=True, index=True)
+    retry_count = Column(Integer, default=0)
+    max_retries = Column(Integer, default=3)
+    next_retry_at = Column(DateTime, nullable=True)
+    payload_json = Column(Text, default="{}")
+    sent_at = Column(DateTime, nullable=True)
+    delivered_at = Column(DateTime, nullable=True)
+    read_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "tenantId": self.tenant_id,
+            "channelType": self.channel_type,
+            "recipientNumber": self.recipient_number,
+            "customerName": self.customer_name,
+            "messageType": self.message_type,
+            "templateName": self.template_name,
+            "metaMessageId": self.meta_message_id,
+            "deliveryStatus": self.delivery_status,
+            "failureReason": self.failure_reason,
+            "idempotencyKey": self.idempotency_key,
+            "retryCount": self.retry_count or 0,
+            "maxRetries": self.max_retries or 3,
+            "nextRetryAt": self.next_retry_at.isoformat() if self.next_retry_at else None,
+            "sentAt": self.sent_at.isoformat() if self.sent_at else None,
+            "deliveredAt": self.delivered_at.isoformat() if self.delivered_at else None,
+            "readAt": self.read_at.isoformat() if self.read_at else None,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class WhatsAppNotificationPreferenceModel(Base):
+    """Independent notification preferences for Salon Owners (RUVEXI channel) & Salon Customers (SALON channel)."""
+    __tablename__ = "whatsapp_notification_preferences"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "channel_type", "notification_type", "recipient_phone", name="uq_wnp_tenant_ch_type_phone"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"wnp_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    channel_type = Column(String(16), default="RUVEXI")  # 'RUVEXI' (owner insights) or 'SALON' (customer automation)
+    recipient_phone = Column(String(32), default="")  # Empty string = default/primary owner or global salon rule
+    notification_type = Column(String(64), nullable=False)  # daily_report, weekly_report, monthly_report, revenue_alert, low_stock_alert, subscription_alert, booking_confirmation, etc.
+    is_enabled = Column(Boolean, default=True)
+    delivery_frequency = Column(String(32), default="daily")  # realtime, daily, weekly, monthly
+    preferred_delivery_time = Column(String(16), default="09:00")  # HH:MM (IST)
+    opted_in = Column(Boolean, default=True)
+    last_dispatched_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "tenantId": self.tenant_id,
+            "ownerId": self.owner_id,
+            "channelType": self.channel_type,
+            "recipientPhone": self.recipient_phone,
+            "notificationType": self.notification_type,
+            "isEnabled": bool(self.is_enabled),
+            "deliveryFrequency": self.delivery_frequency,
+            "preferredDeliveryTime": self.preferred_delivery_time,
+            "optedIn": bool(self.opted_in),
+            "lastDispatchedAt": self.last_dispatched_at.isoformat() if self.last_dispatched_at else None,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class WhatsAppTemplateModel(Base):
+    """Meta WhatsApp template registry for both centrally managed RUVEXI templates and per-salon templates."""
+    __tablename__ = "whatsapp_templates"
+    __table_args__ = (
+        Index("ix_wtpl_tenant_channel", "tenant_id", "channel_type"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"wtpl_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
+    template_name = Column(String(128), nullable=False)
+    language = Column(String(32), default="en_US")
+    category = Column(String(32), default="UTILITY")  # UTILITY, MARKETING, AUTHENTICATION
+    approval_status = Column(String(32), default="PENDING")  # APPROVED, PENDING, REJECTED, PAUSED, SANDBOX_PREVIEW
+    channel_type = Column(String(16), nullable=False, default="SALON")  # 'RUVEXI' or 'SALON'
+    body_preview = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "tenantId": self.tenant_id,
+            "name": self.template_name,
+            "templateName": self.template_name,
+            "language": self.language,
+            "category": self.category,
+            "status": self.approval_status,
+            "approvalStatus": self.approval_status,
+            "channelType": self.channel_type,
+            "description": self.body_preview,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class WhatsAppWebhookEventModel(Base):
+    """Deduplicated Meta webhook event log mapped strictly to resolved RUVEXI or SALON channel."""
+    __tablename__ = "whatsapp_webhook_events"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"whevt_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("salons.id", ondelete="SET NULL"), nullable=True, index=True)
+    channel_type = Column(String(16), nullable=False, default="UNKNOWN")  # RUVEXI, SALON, UNKNOWN
+    event_id = Column(String(160), nullable=False, unique=True, index=True)
+    event_type = Column(String(64), nullable=False)  # status_update, inbound_message, opt_out, template_status
+    processing_status = Column(String(32), default="received")  # received, processed, ignored, failed
+    raw_payload = Column(Text, default="{}")
+    error_message = Column(Text, nullable=True)
+    received_at = Column(DateTime, default=datetime.utcnow)
+    processed_at = Column(DateTime, nullable=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "tenantId": self.tenant_id,
+            "channelType": self.channel_type,
+            "eventId": self.event_id,
+            "eventType": self.event_type,
+            "processingStatus": self.processing_status,
+            "errorMessage": self.error_message,
+            "receivedAt": self.received_at.isoformat() if self.received_at else None,
+            "processedAt": self.processed_at.isoformat() if self.processed_at else None,
+        }
+
+
+class WhatsAppAuditLogModel(Base):
+    """Security & compliance audit trail for WhatsApp connections, token changes, and channel dispatches."""
+    __tablename__ = "whatsapp_audit_logs"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"waud_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), nullable=True, index=True)
+    actor_user_id = Column(String(64), nullable=True)
+    channel_type = Column(String(16), nullable=False)
+    action = Column(String(64), nullable=False)
+    details = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+# ============================================================================
+# S2-01 AI Foundation Models (Usage, Cost, Quotas & Security Audit)
+# ============================================================================
+
+class AIUsageRecordModel(Base):
+    """Tenant-scoped AI usage, token accounting, and cost tracking record."""
+    __tablename__ = "ai_usage_records"
+    __table_args__ = (
+        Index("ix_ai_usage_tenant_created", "tenant_id", "created_at"),
+        Index("ix_ai_usage_tenant_user_created", "tenant_id", "user_id", "created_at"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"aiu_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    branch_id = Column(String(64), nullable=True, index=True)
+    feature = Column(String(64), nullable=False, index=True)
+    prompt_id = Column(String(64), nullable=False, default="")
+    prompt_version = Column(String(32), nullable=False, default="")
+    provider = Column(String(32), nullable=False, default="")
+    model = Column(String(128), nullable=False, default="")
+    input_tokens = Column(Integer, nullable=False, default=0)
+    output_tokens = Column(Integer, nullable=False, default=0)
+    estimated_cost = Column(Float, nullable=True)  # None when pricing is unknown
+    pricing_known = Column(Boolean, nullable=False, default=False)
+    duration_ms = Column(Integer, nullable=False, default=0)
+    success = Column(Boolean, nullable=False, default=False)
+    failure_category = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "tenantId": self.tenant_id,
+            "userId": self.user_id,
+            "branchId": self.branch_id,
+            "feature": self.feature,
+            "promptId": self.prompt_id,
+            "promptVersion": self.prompt_version,
+            "provider": self.provider,
+            "model": self.model,
+            "inputTokens": self.input_tokens,
+            "outputTokens": self.output_tokens,
+            "estimatedCost": self.estimated_cost,
+            "pricingKnown": self.pricing_known,
+            "durationMs": self.duration_ms,
+            "success": self.success,
+            "failureCategory": self.failure_category,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class AIAuditLogModel(Base):
+    """Security audit log for AI events. Never stores raw prompts, responses, or secrets."""
+    __tablename__ = "ai_audit_logs"
+    __table_args__ = (
+        Index("ix_ai_audit_tenant_created", "tenant_id", "created_at"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"aia_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    feature = Column(String(64), nullable=True)
+    event_type = Column(String(64), nullable=False, index=True)
+    provider = Column(String(32), nullable=True)
+    model = Column(String(128), nullable=True)
+    outcome = Column(String(32), nullable=False)
+    detail_code = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "tenantId": self.tenant_id,
+            "userId": self.user_id,
+            "feature": self.feature,
+            "eventType": self.event_type,
+            "provider": self.provider,
+            "model": self.model,
+            "outcome": self.outcome,
+            "detailCode": self.detail_code,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+# ============================================================================
+# S2-07 AI Receptionist Models (Settings, Conversations, Messages & Action Audits)
+# ============================================================================
+
+class AIReceptionistSettingsModel(Base):
+    """Per-salon configuration for customer-facing AI Receptionist (WhatsApp & Webchat)."""
+    __tablename__ = "ai_receptionist_settings"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"rcpset_{uuid.uuid4().hex[:12]}")
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    enabled = Column(Boolean, nullable=False, default=True)
+    webchat_enabled = Column(Boolean, nullable=False, default=True)
+    whatsapp_enabled = Column(Boolean, nullable=False, default=True)
+    handoff_enabled = Column(Boolean, nullable=False, default=True)
+    auto_create_customer = Column(Boolean, nullable=False, default=True)
+    welcome_message = Column(Text, nullable=False, default="Welcome! How can I help you with our services or booking an appointment today?")
+    booking_policies = Column(Text, nullable=False, default="Please arrive 10 minutes before your appointment. Cancellations or reschedules require salon confirmation.")
+    faq_json = Column(Text, nullable=False, default="[]")
+    handoff_notification_channel = Column(String(32), nullable=False, default="inbox")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "salonId": self.salon_id,
+            "enabled": self.enabled,
+            "webchatEnabled": self.webchat_enabled,
+            "whatsappEnabled": self.whatsapp_enabled,
+            "handoffEnabled": self.handoff_enabled,
+            "autoCreateCustomer": self.auto_create_customer,
+            "welcomeMessage": self.welcome_message,
+            "bookingPolicies": self.booking_policies,
+            "faqJson": self.faq_json,
+            "handoffNotificationChannel": self.handoff_notification_channel,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class AIReceptionistConversationModel(Base):
+    """Durable tenant- and customer-scoped AI Receptionist conversation with booking & handoff state."""
+    __tablename__ = "ai_receptionist_conversations"
+    __table_args__ = (
+        Index("ix_rcp_conv_salon_updated", "salon_id", "updated_at"),
+        Index("ix_rcp_conv_salon_channel_ext", "salon_id", "channel", "external_user_id"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"rcp_{uuid.uuid4().hex[:14]}")
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(64), nullable=True, index=True)
+    channel = Column(String(24), nullable=False, index=True)  # 'whatsapp' or 'webchat'
+    channel_account_id = Column(String(128), nullable=False, default="")
+    external_user_id = Column(String(128), nullable=False, index=True)
+    customer_id = Column(String(64), ForeignKey("customers.id", ondelete="SET NULL"), nullable=True, index=True)
+    customer_name = Column(String(255), nullable=True)
+    identity_verified = Column(Boolean, nullable=False, default=False)
+    verified_method = Column(String(32), nullable=True)  # 'whatsapp_sender', 'webchat_otp'
+    verified_at = Column(DateTime, nullable=True)
+    verification_expires_at = Column(DateTime, nullable=True)
+    verified_phone = Column(String(32), nullable=True)
+    state = Column(String(48), nullable=False, default="COLLECTING_DETAILS")
+    booking_draft_json = Column(Text, nullable=False, default="{}")
+    control_mode = Column(String(16), nullable=False, default="ai")  # 'ai', 'human', 'closed'
+    handoff_reason = Column(String(255), nullable=True)
+    assigned_staff_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    handoff_at = Column(DateTime, nullable=True)
+    unread_count = Column(Integer, nullable=False, default=0)
+    last_message_preview = Column(String(255), nullable=False, default="")
+    last_message_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "salonId": self.salon_id,
+            "branchId": self.branch_id,
+            "channel": self.channel,
+            "channelAccountId": self.channel_account_id,
+            "customerId": self.customer_id,
+            "customerName": self.customer_name or "Guest Visitor",
+            "identityVerified": self.identity_verified,
+            "state": self.state,
+            "controlMode": self.control_mode,
+            "handoffReason": self.handoff_reason,
+            "assignedStaffId": self.assigned_staff_id,
+            "handoffAt": self.handoff_at.isoformat() if self.handoff_at else None,
+            "unreadCount": self.unread_count,
+            "lastMessagePreview": self.last_message_preview,
+            "lastMessageAt": self.last_message_at.isoformat() if self.last_message_at else None,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class AIReceptionistMessageModel(Base):
+    """Durable message history for AI Receptionist conversations with channel idempotency."""
+    __tablename__ = "ai_receptionist_messages"
+    __table_args__ = (
+        Index("ix_rcp_msg_conv_created", "conversation_id", "created_at"),
+        UniqueConstraint("salon_id", "external_message_id", name="uq_rcp_msg_salon_ext"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"rmsg_{uuid.uuid4().hex[:14]}")
+    conversation_id = Column(String(64), ForeignKey("ai_receptionist_conversations.id", ondelete="CASCADE"), nullable=False, index=True)
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    sender_type = Column(String(16), nullable=False)  # 'customer', 'ai', 'staff', 'system'
+    sender_id = Column(String(64), nullable=True)
+    content = Column(Text, nullable=False)
+    external_message_id = Column(String(160), nullable=True, index=True)
+    metadata_json = Column(Text, nullable=False, default="{}")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "conversationId": self.conversation_id,
+            "salonId": self.salon_id,
+            "senderType": self.sender_type,
+            "senderId": self.sender_id,
+            "content": self.content,
+            "externalMessageId": self.external_message_id,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class AIReceptionistActionAuditModel(Base):
+    """Idempotent audit trail for AI Receptionist appointment mutations & handoff transitions."""
+    __tablename__ = "ai_receptionist_action_audits"
+    __table_args__ = (
+        Index("ix_rcp_act_salon_created", "salon_id", "created_at"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"ract_{uuid.uuid4().hex[:14]}")
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    conversation_id = Column(String(64), ForeignKey("ai_receptionist_conversations.id", ondelete="CASCADE"), nullable=False, index=True)
+    action_type = Column(String(48), nullable=False)
+    idempotency_key = Column(String(160), nullable=False, unique=True)
+    actor_type = Column(String(16), nullable=False)  # 'customer' or 'staff'
+    actor_id = Column(String(64), nullable=True)
+    target_appointment_id = Column(String(64), nullable=True, index=True)
+    status = Column(String(24), nullable=False, default="succeeded")
+    details_json = Column(Text, nullable=False, default="{}")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+# ============================================================================
+# S2-08 AI Automated Marketing Campaigns Models
+# ============================================================================
+
+class MarketingCampaignOfferModel(Base):
+    """Owner-approved salon offer/promotion entity. AI cannot create or activate offers."""
+    __tablename__ = "marketing_campaign_offers"
+    __table_args__ = (
+        Index("ix_mkt_offer_salon_active", "salon_id", "is_active"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"mktofr_{uuid.uuid4().hex[:12]}")
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(64), nullable=True, index=True)
+    name = Column(String(160), nullable=False)
+    offer_type = Column(String(32), nullable=False, default="percentage_discount")  # percentage_discount, flat_discount, bundle, seasonal_promo
+    discount_value = Column(Float, nullable=False, default=0.0)
+    applicable_service_ids_json = Column(Text, nullable=False, default="[]")
+    valid_from = Column(DateTime, nullable=True)
+    valid_until = Column(DateTime, nullable=True)
+    usage_limit = Column(Integer, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    approved_by_user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "salonId": self.salon_id,
+            "branchId": self.branch_id,
+            "name": self.name,
+            "offerType": self.offer_type,
+            "discountValue": self.discount_value,
+            "applicableServiceIds": json.loads(self.applicable_service_ids_json or "[]"),
+            "validFrom": self.valid_from.isoformat() if self.valid_from else None,
+            "validUntil": self.valid_until.isoformat() if self.valid_until else None,
+            "usageLimit": self.usage_limit,
+            "isActive": self.is_active,
+            "approvedByUserId": self.approved_by_user_id,
+            "approvedAt": self.approved_at.isoformat() if self.approved_at else None,
+        }
+
+
+class MarketingConsentRecordModel(Base):
+    """Authoritative per-customer, per-channel marketing consent & withdrawal record (no implicit consent)."""
+    __tablename__ = "marketing_consent_records"
+    __table_args__ = (
+        UniqueConstraint("salon_id", "customer_id", "channel", "consent_category", name="uq_mkt_consent_cust_ch_cat"),
+        Index("ix_mkt_consent_salon_status", "salon_id", "consent_status"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"mktcns_{uuid.uuid4().hex[:12]}")
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = Column(String(64), ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    channel = Column(String(24), nullable=False, default="whatsapp")
+    consent_category = Column(String(48), nullable=False, default="promotional")
+    consent_status = Column(String(24), nullable=False, default="withdrawn")  # granted, withdrawn
+    consent_source = Column(String(64), nullable=False, default="manual_entry")
+    consent_scope = Column(String(128), nullable=False, default="salon_marketing")
+    evidence_ref = Column(String(255), nullable=True)
+    consented_at = Column(DateTime, nullable=True)
+    withdrawn_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "salonId": self.salon_id,
+            "customerId": self.customer_id,
+            "channel": self.channel,
+            "consentCategory": self.consent_category,
+            "consentStatus": self.consent_status,
+            "consentSource": self.consent_source,
+            "consentScope": self.consent_scope,
+            "evidenceRef": self.evidence_ref,
+            "consentedAt": self.consented_at.isoformat() if self.consented_at else None,
+            "withdrawnAt": self.withdrawn_at.isoformat() if self.withdrawn_at else None,
+        }
+
+
+class MarketingCampaignModel(Base):
+    """Tenant- and branch-scoped AI marketing campaign with approval hash binding and schedule controls."""
+    __tablename__ = "marketing_campaigns"
+    __table_args__ = (
+        Index("ix_mkt_camp_salon_status", "salon_id", "status"),
+        Index("ix_mkt_camp_sched_status", "status", "scheduled_at"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"cmp_{uuid.uuid4().hex[:14]}")
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(64), nullable=True, index=True)
+    created_by_user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    name = Column(String(200), nullable=False)
+    category = Column(String(48), nullable=False, default="reengagement")  # reengagement, birthday, new_service, loyal, seasonal, service_specific, custom
+    objective = Column(Text, nullable=False, default="")
+    channel = Column(String(24), nullable=False, default="whatsapp")
+    status = Column(String(32), nullable=False, default="DRAFT")  # DRAFT, AUDIENCE_READY, CONTENT_READY, PENDING_APPROVAL, APPROVED, SCHEDULED, QUEUED, SENDING, PAUSED, COMPLETED, CANCELLED, FAILED, PARTIALLY_COMPLETED
+    audience_filter_json = Column(Text, nullable=False, default="{}")
+    audience_summary_json = Column(Text, nullable=False, default="{}")
+    title = Column(String(200), nullable=False, default="")
+    message_body = Column(Text, nullable=False, default="")
+    cta_text = Column(String(120), nullable=False, default="")
+    language = Column(String(32), nullable=False, default="en_US")
+    template_id = Column(String(64), ForeignKey("whatsapp_templates.id", ondelete="SET NULL"), nullable=True)
+    template_params_json = Column(Text, nullable=False, default="[]")
+    offer_id = Column(String(64), ForeignKey("marketing_campaign_offers.id", ondelete="SET NULL"), nullable=True)
+    version = Column(Integer, nullable=False, default=1)
+    approval_hash = Column(String(128), nullable=True)
+    approved_by_user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    scheduled_at = Column(DateTime, nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    quiet_hours_start = Column(Integer, nullable=False, default=21)  # 21:00 local
+    quiet_hours_end = Column(Integer, nullable=False, default=9)     # 09:00 local
+    daily_cap_per_customer = Column(Integer, nullable=False, default=1)
+    weekly_cap_per_customer = Column(Integer, nullable=False, default=2)
+    monthly_cap_per_customer = Column(Integer, nullable=False, default=4)
+    min_interval_days = Column(Integer, nullable=False, default=3)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "salonId": self.salon_id,
+            "branchId": self.branch_id,
+            "createdByUserId": self.created_by_user_id,
+            "name": self.name,
+            "category": self.category,
+            "objective": self.objective,
+            "channel": self.channel,
+            "status": self.status,
+            "audienceFilter": json.loads(self.audience_filter_json or "{}"),
+            "audienceSummary": json.loads(self.audience_summary_json or "{}"),
+            "title": self.title,
+            "messageBody": self.message_body,
+            "ctaText": self.cta_text,
+            "language": self.language,
+            "templateId": self.template_id,
+            "templateParams": json.loads(self.template_params_json or "[]"),
+            "offerId": self.offer_id,
+            "version": self.version,
+            "approvalHash": self.approval_hash,
+            "approvedByUserId": self.approved_by_user_id,
+            "approvedAt": self.approved_at.isoformat() if self.approved_at else None,
+            "scheduledAt": self.scheduled_at.isoformat() if self.scheduled_at else None,
+            "startedAt": self.started_at.isoformat() if self.started_at else None,
+            "completedAt": self.completed_at.isoformat() if self.completed_at else None,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class MarketingCampaignRecipientModel(Base):
+    """Transactional outbox & per-recipient delivery/attribution record."""
+    __tablename__ = "marketing_campaign_recipients"
+    __table_args__ = (
+        UniqueConstraint("campaign_id", "customer_id", name="uq_mkt_rcp_camp_cust"),
+        Index("ix_mkt_rcp_salon_cust_sent", "salon_id", "customer_id", "sent_at"),
+        Index("ix_mkt_rcp_meta_msg", "meta_message_id"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"cmpr_{uuid.uuid4().hex[:14]}")
+    campaign_id = Column(String(64), ForeignKey("marketing_campaigns.id", ondelete="CASCADE"), nullable=False, index=True)
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(64), nullable=True, index=True)
+    customer_id = Column(String(64), ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    idempotency_key = Column(String(180), nullable=False, unique=True)
+    status = Column(String(32), nullable=False, default="pending")  # pending, queued, accepted, sent, delivered, read, failed, suppressed, cancelled_opt_out
+    suppression_reason = Column(String(128), nullable=True)
+    whatsapp_log_id = Column(String(64), ForeignKey("whatsapp_message_logs.id", ondelete="SET NULL"), nullable=True)
+    meta_message_id = Column(String(128), nullable=True)
+    failure_reason = Column(Text, nullable=True)
+    sent_at = Column(DateTime, nullable=True)
+    delivered_at = Column(DateTime, nullable=True)
+    read_at = Column(DateTime, nullable=True)
+    conversion_invoice_id = Column(String(64), nullable=True)
+    attributed_revenue = Column(Float, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class MarketingCampaignEventModel(Base):
+    """Immutable audit log of campaign approvals, invalidations, opt-outs, and execution lifecycle."""
+    __tablename__ = "marketing_campaign_events"
+    __table_args__ = (
+        Index("ix_mkt_evt_salon_created", "salon_id", "created_at"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"cmpe_{uuid.uuid4().hex[:14]}")
+    salon_id = Column(String(64), ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    campaign_id = Column(String(64), ForeignKey("marketing_campaigns.id", ondelete="CASCADE"), nullable=True, index=True)
+    customer_id = Column(String(64), ForeignKey("customers.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    event_type = Column(String(64), nullable=False)
+    details_json = Column(Text, nullable=False, default="{}")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+
 
