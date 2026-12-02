@@ -399,7 +399,26 @@ def seed_outlookgood9_catalog_if_empty():
         db.close()
 
 
-EXPECTED_ALEMBIC_HEAD = "0003_s2_01_ai_foundation"
+def _resolve_expected_alembic_head() -> str:
+    """Resolve the authoritative Alembic head from alembic.ini/alembic/versions without duplicating hardcoded revisions."""
+    try:
+        from pathlib import Path
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        ini_path = Path(__file__).resolve().parents[1] / "alembic.ini"
+        if ini_path.exists():
+            cfg = Config(str(ini_path))
+            cfg.set_main_option("script_location", str(ini_path.parent / "alembic"))
+            heads = ScriptDirectory.from_config(cfg).get_heads()
+            if heads:
+                return heads[0]
+    except Exception:
+        pass
+    return "0006_prr02b_trial_backfill"
+
+
+EXPECTED_ALEMBIC_HEAD = _resolve_expected_alembic_head()
 
 
 def _is_production_env() -> bool:
